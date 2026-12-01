@@ -573,31 +573,62 @@ export default function WebDashboard() {
 
   const handleCreateProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newBarcode || !newName || newPrice <= 0) {
+    const cleanBarcode = newBarcode.trim();
+    const cleanName = newName.trim();
+    if (!storeId) {
+      alert('Store ID belum termuat. Silakan muat ulang halaman.');
+      return;
+    }
+    if (!cleanBarcode || !cleanName || Number(newPrice) <= 0) {
       alert('Isi barcode, nama produk, dan harga jual dengan benar!');
       return;
     }
     try {
+      // Cek apakah barcode sudah digunakan oleh produk AKTIF (is_deleted = 0)
+      const { data: existingRows, error: checkErr } = await supabase
+        .from('cloud_products')
+        .select('id, name, is_deleted')
+        .eq('store_id', storeId)
+        .eq('barcode', cleanBarcode)
+        .limit(1);
+
+      if (checkErr) {
+        alert('Gagal mengecek barcode: ' + checkErr.message);
+        return;
+      }
+
+      if (existingRows && existingRows.length > 0 && Number(existingRows[0].is_deleted || 0) === 0) {
+        alert(`Barcode '${cleanBarcode}' sudah digunakan oleh produk aktif '${existingRows[0].name}'!`);
+        return;
+      }
+
       const payload = {
         store_id: storeId,
         sync_id: `PROD-WEB-${Date.now()}`,
-        barcode: newBarcode.trim(),
-        name: newName.trim(),
+        barcode: cleanBarcode,
+        name: cleanName,
         unit_type: newUnitType.toUpperCase(),
-        cost_price: newCost,
-        price: newPrice,
-        stock: newStock,
-        discount: newDiscount,
+        cost_price: Math.round(Number(newCost) || 0),
+        price: Math.round(Number(newPrice) || 0),
+        stock: Number(newStock) || 0,
+        discount: Math.max(0, Math.min(100, Math.round(Number(newDiscount) || 0))),
         is_deleted: 0,
         updated_at: new Date().toISOString(),
       };
-      const { error } = await supabase.from('cloud_products').insert([payload]);
+
+      // Upsert agar barcode yang pernah dihapus (soft-delete) otomatis aktif kembali
+      const { error } = await supabase
+        .from('cloud_products')
+        .upsert([payload], { onConflict: 'store_id,barcode' });
+
       if (!error) {
-        setSaveSuccessMsg(`Produk '${newName}' berhasil ditambahkan ke Cloud!`);
+        setSaveSuccessMsg(`Produk '${cleanName}' berhasil ditambahkan ke Cloud!`);
         setShowAddModal(false);
         setNewBarcode(''); setNewName(''); setNewCost(0); setNewPrice(0); setNewStock(0); setNewDiscount(0);
         fetchData();
         setTimeout(() => setSaveSuccessMsg(''), 4000);
+      } else {
+        alert('Gagal menyimpan produk ke Cloud: ' + error.message);
       }
     } catch (err: any) {
       alert('Error: ' + err.message);
