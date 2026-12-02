@@ -26,7 +26,10 @@ import {
   Sliders,
   Activity,
   Printer,
-  Cpu
+  Cpu,
+  MessageSquare,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 
 export default function SuperadminPage() {
@@ -67,6 +70,7 @@ export default function SuperadminPage() {
   const [remoteForceSync, setRemoteForceSync] = useState(false);
   const [remoteUpdatedInfo, setRemoteUpdatedInfo] = useState('');
   const [remoteDiag, setRemoteDiag] = useState<Record<string, any>>({});
+  const [showWaSecrets, setShowWaSecrets] = useState(false);
   const [remoteCfg, setRemoteCfg] = useState<Record<string, string>>({
     pos_mode: 'retail',
     kasbon_enabled: '0',
@@ -86,7 +90,13 @@ export default function SuperadminPage() {
     store_pin: '1234',
     max_cashout_limit: '500000',
     idle_minutes: '15',
-    min_stock_limit: '5'
+    min_stock_limit: '5',
+    wa_enabled: '0',
+    wa_provider: 'FONNTE',
+    wa_vps_url: '',
+    wa_vps_key: '',
+    wa_fonnte_token: '',
+    wa_message_template: ''
   });
 
   const openRemoteModal = async (store: any) => {
@@ -94,6 +104,7 @@ export default function SuperadminPage() {
     setRemoteLoading(true);
     setRemoteDiag({});
     setRemoteForceSync(false);
+    setShowWaSecrets(false);
     setRemoteUpdatedInfo('Memuat data dari PC kasir...');
     setRemoteCfg({
       pos_mode: 'retail',
@@ -114,7 +125,13 @@ export default function SuperadminPage() {
       store_pin: store.pin || '1234',
       max_cashout_limit: '500000',
       idle_minutes: '15',
-      min_stock_limit: '5'
+      min_stock_limit: '5',
+      wa_enabled: '0',
+      wa_provider: 'FONNTE',
+      wa_vps_url: '',
+      wa_vps_key: '',
+      wa_fonnte_token: '',
+      wa_message_template: ''
     });
 
     try {
@@ -1212,6 +1229,110 @@ export default function SuperadminPage() {
                         className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white"
                       />
                     </div>
+                  </div>
+                </div>
+
+                {/* PENGATURAN WHATSAPP GATEWAY */}
+                <div className="bg-slate-950/60 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-extrabold text-green-400 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                      <MessageSquare className="w-4 h-4" /> 4. Pengaturan WhatsApp Gateway (Notifikasi & E-Nota)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                          remoteCfg.wa_enabled === '1'
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                            : 'bg-slate-800 text-slate-400 border-slate-700'
+                        }`}
+                      >
+                        {remoteCfg.wa_enabled === '1'
+                          ? `AKTIF (${(remoteCfg.wa_provider || 'FONNTE').toUpperCase()})`
+                          : 'NONAKTIF'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowWaSecrets((v) => !v)}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold flex items-center gap-1 transition"
+                        title="Tampilkan / Sembunyikan Token & API Key"
+                      >
+                        {showWaSecrets ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                        {showWaSecrets ? 'Sembunyikan' : 'Lihat Key'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                    <label className="flex items-center gap-2.5 bg-slate-900 border border-slate-800 p-2.5 rounded-xl cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={remoteCfg.wa_enabled === '1'}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, wa_enabled: e.target.checked ? '1' : '0' })}
+                        className="w-4 h-4 accent-emerald-500"
+                      />
+                      <span className="font-bold text-slate-200">Aktifkan WhatsApp Gateway Otomatis</span>
+                    </label>
+
+                    <div>
+                      <label className="font-bold text-slate-300">Provider Gateway Aktif:</label>
+                      <select
+                        value={(remoteCfg.wa_provider || 'FONNTE').toUpperCase().includes('VPS') ? 'VPS' : 'FONNTE'}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, wa_provider: e.target.value })}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white font-bold"
+                      >
+                        <option value="FONNTE">Fonnte Cloud API (api.fonnte.com)</option>
+                        <option value="VPS">VPS / Cloudflare Bridge (Self-Hosted)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {((remoteCfg.wa_provider || 'FONNTE').toUpperCase().includes('VPS')) ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="font-bold text-slate-300">URL Endpoint VPS / Bridge:</label>
+                        <input
+                          type="text"
+                          placeholder="https://wa-gateway.domainanda.com/send"
+                          value={remoteCfg.wa_vps_url || ''}
+                          onChange={(e) => setRemoteCfg({ ...remoteCfg, wa_vps_url: e.target.value })}
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white font-mono text-[11px]"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-bold text-slate-300">API Key VPS Gateway:</label>
+                        <input
+                          type={showWaSecrets ? 'text' : 'password'}
+                          placeholder="Masukkan API Key VPS..."
+                          value={remoteCfg.wa_vps_key || ''}
+                          onChange={(e) => setRemoteCfg({ ...remoteCfg, wa_vps_key: e.target.value })}
+                          className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white font-mono text-[11px]"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="font-bold text-slate-300">Token API Fonnte:</label>
+                      <input
+                        type={showWaSecrets ? 'text' : 'password'}
+                        placeholder="Masukkan token perangkat dari dashboard Fonnte..."
+                        value={remoteCfg.wa_fonnte_token || ''}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, wa_fonnte_token: e.target.value })}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white font-mono text-[11px]"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="font-bold text-slate-300">
+                      Template Pesan Order Selesai <span className="text-slate-500 font-normal">(Variabel: {'{nama}'}, {'{no_order}'})</span>:
+                    </label>
+                    <textarea
+                      rows={3}
+                      placeholder="Halo Kak *{nama}*, pesanan Anda *{no_order}* sudah selesai..."
+                      value={remoteCfg.wa_message_template || ''}
+                      onChange={(e) => setRemoteCfg({ ...remoteCfg, wa_message_template: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white text-[11px] leading-relaxed focus:outline-none focus:border-emerald-500"
+                    />
                   </div>
                 </div>
 
