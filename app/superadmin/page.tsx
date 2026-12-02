@@ -22,7 +22,11 @@ import {
   Users,
   Edit3,
   Trash2,
-  AlertTriangle
+  AlertTriangle,
+  Sliders,
+  Activity,
+  Printer,
+  Cpu
 } from 'lucide-react';
 
 export default function SuperadminPage() {
@@ -55,6 +59,162 @@ export default function SuperadminPage() {
   const [editAuthMode, setEditAuthMode] = useState<'PIN' | 'EMAIL'>('PIN');
   const [editIsActive, setEditIsActive] = useState<boolean>(true);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
+
+  // Modal 3: Kontrol POS Remote & Diagnostik
+  const [remoteStore, setRemoteStore] = useState<any | null>(null);
+  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [remoteSaving, setRemoteSaving] = useState(false);
+  const [remoteForceSync, setRemoteForceSync] = useState(false);
+  const [remoteUpdatedInfo, setRemoteUpdatedInfo] = useState('');
+  const [remoteDiag, setRemoteDiag] = useState<Record<string, any>>({});
+  const [remoteCfg, setRemoteCfg] = useState<Record<string, string>>({
+    pos_mode: 'retail',
+    kasbon_enabled: '0',
+    wa_image_btn_enabled: '0',
+    wa_text_btn_enabled: '0',
+    cashier_theme: 'charcoal',
+    paper_size: '58mm',
+    lan_role: 'STANDALONE',
+    terminal_id: 'K1',
+    store_name: '',
+    store_address: '',
+    store_address2: '',
+    receipt_footer: '',
+    receipt_footer2: '',
+    bank_account: '',
+    owner_wa_phone: '',
+    store_pin: '1234',
+    max_cashout_limit: '500000',
+    idle_minutes: '15',
+    min_stock_limit: '5'
+  });
+
+  const openRemoteModal = async (store: any) => {
+    setRemoteStore(store);
+    setRemoteLoading(true);
+    setRemoteDiag({});
+    setRemoteForceSync(false);
+    setRemoteUpdatedInfo('Memuat data dari PC kasir...');
+    setRemoteCfg({
+      pos_mode: 'retail',
+      kasbon_enabled: '0',
+      wa_image_btn_enabled: '0',
+      wa_text_btn_enabled: '0',
+      cashier_theme: 'charcoal',
+      paper_size: '58mm',
+      lan_role: 'STANDALONE',
+      terminal_id: 'K1',
+      store_name: store.store_name || '',
+      store_address: store.address || '',
+      store_address2: '',
+      receipt_footer: 'Terima Kasih Atas Kunjungan Anda',
+      receipt_footer2: '',
+      bank_account: '',
+      owner_wa_phone: store.phone || '',
+      store_pin: store.pin || '1234',
+      max_cashout_limit: '500000',
+      idle_minutes: '15',
+      min_stock_limit: '5'
+    });
+
+    try {
+      const { data } = await supabase
+        .from('cloud_store_settings')
+        .select('*')
+        .eq('store_id', store.id)
+        .maybeSingle();
+
+      if (data) {
+        if (data.settings_json && typeof data.settings_json === 'object') {
+          setRemoteCfg((prev) => ({ ...prev, ...data.settings_json }));
+        }
+        if (data.diagnostics_json && typeof data.diagnostics_json === 'object') {
+          setRemoteDiag(data.diagnostics_json);
+        }
+        setRemoteForceSync(Boolean(data.force_full_sync));
+        const by = data.updated_by || '-';
+        const at = data.updated_at ? new Date(data.updated_at).toLocaleString('id-ID') : '-';
+        setRemoteUpdatedInfo(`Terakhir diubah oleh: ${by} (${at})`);
+      } else {
+        setRemoteUpdatedInfo('PC kasir belum mengirim profil pengaturan (akan tersinkron otomatis saat POS online).');
+      }
+    } catch (err) {
+      console.error(err);
+      setRemoteUpdatedInfo('Gagal memuat telemetry pengaturan.');
+    } finally {
+      setRemoteLoading(false);
+    }
+  };
+
+  const handleSaveRemoteSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!remoteStore) return;
+    setRemoteSaving(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const { error } = await supabase
+        .from('cloud_store_settings')
+        .upsert(
+          {
+            store_id: remoteStore.id,
+            settings_json: remoteCfg,
+            updated_by: 'superadmin',
+            updated_at: nowIso
+          },
+          { onConflict: 'store_id' }
+        );
+
+      if (error) {
+        alert('Gagal menyimpan konfigurasi remote: ' + error.message);
+        return;
+      }
+
+      // Selaraskan juga master tabel stores jika nama/PIN/WA diubah
+      await supabase
+        .from('stores')
+        .update({
+          store_name: (remoteCfg.store_name || remoteStore.store_name).trim(),
+          pin: (remoteCfg.store_pin || remoteStore.pin || '1234').trim(),
+          phone: (remoteCfg.owner_wa_phone || remoteStore.phone || '-').trim(),
+          updated_at: nowIso
+        })
+        .eq('id', remoteStore.id);
+
+      setSaveSuccessMsg(`Konfigurasi remote '${remoteStore.store_name}' tersimpan! PC kasir akan menerapkan dalam ±20–30 detik.`);
+      setRemoteStore(null);
+      fetchAllStores();
+      setTimeout(() => setSaveSuccessMsg(''), 5000);
+    } catch (err: any) {
+      alert('Error: ' + err.message);
+    } finally {
+      setRemoteSaving(false);
+    }
+  };
+
+  const handleTriggerForceSync = async () => {
+    if (!remoteStore) return;
+    try {
+      const { error } = await supabase
+        .from('cloud_store_settings')
+        .upsert(
+          {
+            store_id: remoteStore.id,
+            settings_json: remoteCfg,
+            force_full_sync: true
+          },
+          { onConflict: 'store_id' }
+        );
+
+      if (error) {
+        alert('Gagal mengirim perintah Force Sync: ' + error.message);
+        return;
+      }
+      setRemoteForceSync(true);
+      alert('Perintah Force Full Sync dikirim! PC kasir akan menarik ulang seluruh katalog produk pada siklus sinkronisasi berikutnya (±20 detik).');
+    } catch (err: any) {
+      alert('Error: ' + err.message);
+    }
+  };
 
   // Fetch All Stores
   const fetchAllStores = async () => {
@@ -227,6 +387,7 @@ export default function SuperadminPage() {
         supabase.from('cloud_orders_jasa').delete().eq('store_id', store.id),
         supabase.from('cloud_customers').delete().eq('store_id', store.id),
         supabase.from('cloud_services').delete().eq('store_id', store.id),
+        supabase.from('cloud_store_settings').delete().eq('store_id', store.id),
       ]);
 
       // Hapus data toko di master tabel stores
@@ -493,6 +654,13 @@ export default function SuperadminPage() {
                           >
                             <ExternalLink className="w-3 h-3" /> Buka
                           </a>
+                          <button
+                            onClick={() => openRemoteModal(s)}
+                            className="bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 px-2 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition"
+                            title="Kontrol Pengaturan POS Desktop & Diagnostik"
+                          >
+                            <Sliders className="w-3 h-3" /> POS Remote
+                          </button>
                           <button
                             onClick={() => openEditModal(s)}
                             className="bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 px-2 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition"
@@ -775,6 +943,296 @@ export default function SuperadminPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: KONTROL POS REMOTE & DIAGNOSTIK */}
+      {remoteStore && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-3xl w-full p-6 shadow-2xl my-8 max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-start mb-4 pb-3 border-b border-slate-800">
+              <div>
+                <h3 className="font-extrabold text-base text-white flex items-center gap-2">
+                  <Sliders className="w-5 h-5 text-emerald-400" />
+                  Kontrol POS Remote & Diagnostik — {remoteStore.store_name}
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">{remoteUpdatedInfo}</p>
+              </div>
+              <button onClick={() => setRemoteStore(null)} className="text-slate-400 hover:text-white p-1 rounded-lg">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {remoteLoading ? (
+              <div className="py-12 text-center text-xs text-slate-400">Memuat status perangkat & pengaturan POS...</div>
+            ) : (
+              <form onSubmit={handleSaveRemoteSettings} className="space-y-5 text-xs">
+                {/* PANEL DIAGNOSTIK & FORCE SYNC */}
+                <div className="bg-slate-950/90 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-extrabold text-indigo-400 flex items-center gap-1.5 uppercase tracking-wider text-[11px]">
+                      <Activity className="w-4 h-4" /> Diagnostik Perangkat Kasir Lokal
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleTriggerForceSync}
+                      className={`px-3 py-1.5 rounded-xl font-bold text-[11px] flex items-center gap-1.5 transition ${
+                        remoteForceSync
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                          : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                      }`}
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${remoteForceSync ? 'animate-spin' : ''}`} />
+                      {remoteForceSync ? 'Menunggu PC Kasir Eksekusi...' : 'Force Full Sync Produk'}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl">
+                      <div className="text-[10px] text-slate-400">Versi Aplikasi</div>
+                      <div className="font-mono font-extrabold text-white mt-0.5">{remoteDiag.app_version || '-'}</div>
+                    </div>
+                    <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl">
+                      <div className="text-[10px] text-slate-400">Produk Lokal SQLite</div>
+                      <div className="font-mono font-extrabold text-emerald-400 mt-0.5">
+                        {remoteDiag.local_product_count ?? '-'} aktif ({remoteDiag.deleted_product_count ?? 0} hapus)
+                      </div>
+                    </div>
+                    <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl">
+                      <div className="text-[10px] text-slate-400">Transaksi Lokal</div>
+                      <div className="font-mono font-extrabold text-white mt-0.5">{remoteDiag.local_trx_count ?? '-'} struk</div>
+                    </div>
+                    <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl">
+                      <div className="text-[10px] text-slate-400">Heartbeat POS</div>
+                      <div className="font-mono font-bold text-slate-300 mt-0.5 text-[11px]">{remoteDiag.last_seen_local || '-'}</div>
+                    </div>
+                  </div>
+
+                  <div className="text-[11px] text-slate-400 flex flex-wrap gap-x-4 gap-y-1">
+                    <span className="flex items-center gap-1"><Printer className="w-3.5 h-3.5 text-slate-500" /> Printer: <b className="text-slate-300">{remoteDiag.printer_name || '-'}</b></span>
+                    <span className="flex items-center gap-1"><Cpu className="w-3.5 h-3.5 text-slate-500" /> IP LAN: <b className="text-slate-300">{remoteDiag.lan_server_ip || '-'}</b></span>
+                  </div>
+                </div>
+
+                {/* FITUR & ALUR KASIR */}
+                <div className="bg-slate-950/60 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="font-extrabold text-emerald-400 uppercase tracking-wider text-[11px]">
+                    1. Fitur Operasional & Alur Checkout Kasir
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="font-bold text-slate-300">Mode Operasional POS:</label>
+                      <select
+                        value={remoteCfg.pos_mode || 'retail'}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, pos_mode: e.target.value })}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white font-bold"
+                      >
+                        <option value="retail">Retail / Minimarket (Cepat)</option>
+                        <option value="hybrid">Hybrid (Retail + Order Jasa)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-300">Ukuran Kertas Struk:</label>
+                      <select
+                        value={remoteCfg.paper_size || '58mm'}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, paper_size: e.target.value })}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white font-bold"
+                      >
+                        <option value="58mm">58mm (Thermal Kecil)</option>
+                        <option value="80mm">80mm (Thermal Lebar)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-300">Tema Layar Kasir:</label>
+                      <select
+                        value={remoteCfg.cashier_theme || 'charcoal'}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, cashier_theme: e.target.value })}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white font-bold"
+                      >
+                        <option value="charcoal">Charcoal Dark</option>
+                        <option value="nordic">Nordic Slate</option>
+                        <option value="light">Clean Light</option>
+                        <option value="warm">Warm Paper</option>
+                        <option value="classic">Classic Blue</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                    <label className="flex items-center gap-2.5 bg-slate-900 border border-slate-800 p-2.5 rounded-xl cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={remoteCfg.kasbon_enabled === '1'}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, kasbon_enabled: e.target.checked ? '1' : '0' })}
+                        className="w-4 h-4 accent-indigo-600"
+                      />
+                      <span className="font-bold text-slate-200">Aktifkan Metode Kasbon</span>
+                    </label>
+
+                    <label className="flex items-center gap-2.5 bg-slate-900 border border-slate-800 p-2.5 rounded-xl cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={remoteCfg.wa_image_btn_enabled === '1'}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, wa_image_btn_enabled: e.target.checked ? '1' : '0' })}
+                        className="w-4 h-4 accent-indigo-600"
+                      />
+                      <span className="font-bold text-slate-200">Tombol [F11] WA Gambar</span>
+                    </label>
+
+                    <label className="flex items-center gap-2.5 bg-slate-900 border border-slate-800 p-2.5 rounded-xl cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={remoteCfg.wa_text_btn_enabled === '1'}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, wa_text_btn_enabled: e.target.checked ? '1' : '0' })}
+                        className="w-4 h-4 accent-indigo-600"
+                      />
+                      <span className="font-bold text-slate-200">Tombol [F12] E-Nota WA</span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* MULTI-KASIR LAN & KEAMANAN */}
+                <div className="bg-slate-950/60 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="font-extrabold text-amber-400 uppercase tracking-wider text-[11px]">
+                    2. Multi-Kasir LAN & Batas Keamanan
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                    <div>
+                      <label className="font-bold text-slate-300">Peran LAN:</label>
+                      <select
+                        value={remoteCfg.lan_role || 'STANDALONE'}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, lan_role: e.target.value })}
+                        className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white font-bold"
+                      >
+                        <option value="STANDALONE">STANDALONE</option>
+                        <option value="SERVER">SERVER</option>
+                        <option value="CLIENT">CLIENT</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-300">ID Terminal:</label>
+                      <input
+                        type="text"
+                        value={remoteCfg.terminal_id || 'K1'}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, terminal_id: e.target.value.toUpperCase() })}
+                        className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white font-mono font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-300">PIN Admin POS:</label>
+                      <input
+                        type="text"
+                        maxLength={6}
+                        value={remoteCfg.store_pin || ''}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, store_pin: e.target.value })}
+                        className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white font-mono font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-300">Limit Kas Keluar:</label>
+                      <input
+                        type="number"
+                        value={remoteCfg.max_cashout_limit || ''}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, max_cashout_limit: e.target.value })}
+                        className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white font-mono font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-300">Limit Stok Min:</label>
+                      <input
+                        type="number"
+                        value={remoteCfg.min_stock_limit || ''}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, min_stock_limit: e.target.value })}
+                        className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white font-mono font-bold"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* IDENTITAS STRUK & REKENING */}
+                <div className="bg-slate-950/60 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="font-extrabold text-sky-400 uppercase tracking-wider text-[11px]">
+                    3. Header/Footer Struk & Rekening Toko
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="font-bold text-slate-300">Nama Toko di Struk:</label>
+                      <input
+                        type="text"
+                        value={remoteCfg.store_name || ''}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, store_name: e.target.value })}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-300">No. WA Owner (Laporan Shift):</label>
+                      <input
+                        type="text"
+                        value={remoteCfg.owner_wa_phone || ''}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, owner_wa_phone: e.target.value })}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-300">Alamat Struk Baris 1:</label>
+                      <input
+                        type="text"
+                        value={remoteCfg.store_address || ''}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, store_address: e.target.value })}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-300">Alamat Struk Baris 2:</label>
+                      <input
+                        type="text"
+                        value={remoteCfg.store_address2 || ''}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, store_address2: e.target.value })}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-300">Footer Struk Baris 1:</label>
+                      <input
+                        type="text"
+                        value={remoteCfg.receipt_footer || ''}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, receipt_footer: e.target.value })}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-300">Rekening Transfer Toko:</label>
+                      <input
+                        type="text"
+                        placeholder="BCA 1234567890 a.n. Nama"
+                        value={remoteCfg.bank_account || ''}
+                        onChange={(e) => setRemoteCfg({ ...remoteCfg, bank_account: e.target.value })}
+                        className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl mt-1 text-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-2 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRemoteStore(null)}
+                    className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl font-bold transition"
+                  >
+                    Tutup
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={remoteSaving}
+                    className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-xl font-bold shadow-lg shadow-emerald-600/30 transition"
+                  >
+                    {remoteSaving ? 'Menyimpan...' : 'Simpan & Kirim ke PC Kasir'}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}
