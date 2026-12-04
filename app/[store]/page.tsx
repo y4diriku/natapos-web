@@ -33,6 +33,12 @@ import {
   AlertTriangle
 } from 'lucide-react';
 
+function getWibDateString(offsetDays = 0) {
+  const now = new Date();
+  const wibMs = now.getTime() + (7 * 60 * 60 * 1000) + (offsetDays * 86400000);
+  return new Date(wibMs).toISOString().split('T')[0];
+}
+
 export default function StoreDashboardPage() {
   const params = useParams();
   const rawStoreParam = (params?.store as string) || '';
@@ -56,8 +62,8 @@ export default function StoreDashboardPage() {
   const [activeTab, setActiveTab] = useState<'overview' | 'finance' | 'products' | 'shifts' | 'orders'>('overview');
   const [loading, setLoading] = useState(true);
   const [financePeriod, setFinancePeriod] = useState<'today' | '7days' | 'month' | 'custom' | 'all'>('month');
-  const [customStartDate, setCustomStartDate] = useState<string>(new Date().toISOString().split('T')[0]);
-  const [customEndDate, setCustomEndDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [customStartDate, setCustomStartDate] = useState<string>(getWibDateString(0));
+  const [customEndDate, setCustomEndDate] = useState<string>(getWibDateString(0));
 
   // Stats & Summaries
   const [stats, setStats] = useState({
@@ -149,13 +155,11 @@ export default function StoreDashboardPage() {
   const fetchData = async () => {
     if (!storeId || !isUnlocked) return;
     try {
-      const today = new Date().toISOString().split('T')[0];
+      const today = getWibDateString(0);
       const now = new Date();
       const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01 00:00:00`;
 
-      const d7 = new Date();
-      d7.setDate(d7.getDate() - 6);
-      const sevenDaysAgo = `${d7.toISOString().split('T')[0]} 00:00:00`;
+      const sevenDaysAgo = `${getWibDateString(-6)} 00:00:00`;
 
       const [
         storeRes,
@@ -237,9 +241,7 @@ export default function StoreDashboardPage() {
 
       const dayMap: { [key: string]: number } = {};
       for (let i = 6; i >= 0; i--) {
-        const d = new Date();
-        d.setDate(d.getDate() - i);
-        dayMap[d.toISOString().split('T')[0]] = 0;
+        dayMap[getWibDateString(-i)] = 0;
       }
 
       (trx7DaysRes.data || []).forEach((t: any) => {
@@ -249,7 +251,7 @@ export default function StoreDashboardPage() {
 
       const dayNames = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
       const trendList = Object.keys(dayMap).map((dStr) => {
-        const dt = new Date(dStr);
+        const dt = new Date(`${dStr}T12:00:00+07:00`);
         return { label: `${dayNames[dt.getDay()]} (${dStr.substring(8, 10)}/${dStr.substring(5, 7)})`, date: dStr, amount: dayMap[dStr] };
       });
       setWeeklyTrend(trendList);
@@ -294,8 +296,8 @@ export default function StoreDashboardPage() {
       let startFilter = '';
       let endFilter = '';
 
-      if (period === 'today') startFilter = `${now.toISOString().split('T')[0]} 00:00:00`;
-      else if (period === '7days') { const d = new Date(); d.setDate(d.getDate() - 6); startFilter = `${d.toISOString().split('T')[0]} 00:00:00`; }
+      if (period === 'today') startFilter = `${getWibDateString(0)} 00:00:00`;
+      else if (period === '7days') { startFilter = `${getWibDateString(-6)} 00:00:00`; }
       else if (period === 'month') { const y = now.getFullYear(); const m = String(now.getMonth() + 1).padStart(2, '0'); startFilter = `${y}-${m}-01 00:00:00`; }
       else if (period === 'custom') { startFilter = `${customStart} 00:00:00`; endFilter = `${customEnd} 23:59:59`; }
 
