@@ -70,6 +70,14 @@ export default function SuperadminPage() {
   const [remoteForceSync, setRemoteForceSync] = useState(false);
   const [remoteUpdatedInfo, setRemoteUpdatedInfo] = useState('');
   const [remoteDiag, setRemoteDiag] = useState<Record<string, any>>({});
+    const [remoteDesiredVer, setRemoteDesiredVer] = useState<number>(0);
+    const [remoteAppliedVer, setRemoteAppliedVer] = useState<number>(0);
+    const [remoteReportedCfg, setRemoteReportedCfg] = useState<Record<string, string> | null>(null);
+    const [remoteSyncBadge, setRemoteSyncBadge] = useState<{ label: string; tone: 'emerald' | 'amber' | 'orange' | 'slate' | 'rose'; detail: string }>({
+      label: 'Belum Terhubung',
+      tone: 'rose',
+      detail: 'Menunggu handshake dari PC kasir'
+    });
   const [showWaSecrets, setShowWaSecrets] = useState(false);
   const [remoteCfg, setRemoteCfg] = useState<Record<string, string>>({
     pos_mode: 'retail',
@@ -141,20 +149,59 @@ export default function SuperadminPage() {
         .eq('store_id', store.id)
         .maybeSingle();
 
-      if (data) {
-        if (data.settings_json && typeof data.settings_json === 'object') {
-          setRemoteCfg((prev) => ({ ...prev, ...data.settings_json }));
+        if (data) {
+          const dVer = Number(data.desired_version || 0);
+          const aVer = Number(data.applied_version || 0);
+          setRemoteDesiredVer(dVer);
+          setRemoteAppliedVer(aVer);
+
+          const reportedObj = (data.reported_settings_json && typeof data.reported_settings_json === 'object')
+            ? data.reported_settings_json
+            : null;
+          setRemoteReportedCfg(reportedObj);
+
+          const isPending = dVer > aVer;
+          const effectiveCfg = (!isPending && reportedObj && Object.keys(reportedObj).length > 0)
+            ? reportedObj
+            : (data.settings_json && typeof data.settings_json === 'object' ? data.settings_json : {});
+
+          if (effectiveCfg && Object.keys(effectiveCfg).length > 0) {
+            setRemoteCfg((prev) => ({ ...prev, ...effectiveCfg }));
+          }
+          if (data.diagnostics_json && typeof data.diagnostics_json === 'object') {
+            setRemoteDiag(data.diagnostics_json);
+          }
+          setRemoteForceSync(Boolean(data.force_full_sync));
+
+          const lastSeenRaw = data.last_seen_at || data.updated_at;
+          const lastSeenMs = lastSeenRaw ? new Date(lastSeenRaw).getTime() : 0;
+          const isOnline = lastSeenMs > 0 && (Date.now() - lastSeenMs) <= 2 * 60 * 1000;
+          const lastSeenStr = lastSeenRaw ? new Date(lastSeenRaw).toLocaleString('id-ID') : '-';
+          const lastSyncStr = data.last_synced_at ? new Date(data.last_synced_at).toLocaleString('id-ID') : lastSeenStr;
+          const appVerStr = data.app_version || data.diagnostics_json?.app_version || '-';
+
+          if (!lastSeenRaw) {
+            setRemoteSyncBadge({ label: 'Belum Terhubung', tone: 'rose', detail: 'PC kasir belum pernah online' });
+          } else if (isOnline && !isPending) {
+            setRemoteSyncBadge({ label: 'Online • Tersinkron', tone: 'emerald', detail: `v${appVerStr} • Sinkron: ${lastSyncStr}` });
+          } else if (isOnline && isPending) {
+            setRemoteSyncBadge({ label: `Online • Menunggu Sinkron (v${aVer} → v${dVer})`, tone: 'amber', detail: `v${appVerStr} • Terapkan dalam ±20 detik` });
+          } else if (!isOnline && isPending) {
+            setRemoteSyncBadge({ label: `Offline • Pending Update (v${aVer} → v${dVer})`, tone: 'orange', detail: `Terakhir online: ${lastSeenStr}` });
+          } else {
+            setRemoteSyncBadge({ label: 'Offline • Tersinkron', tone: 'slate', detail: `v${appVerStr} • Terakhir online: ${lastSeenStr}` });
+          }
+
+          const by = data.updated_by || '-';
+          const at = data.updated_at ? new Date(data.updated_at).toLocaleString('id-ID') : '-';
+          setRemoteUpdatedInfo(`Terakhir diubah oleh: ${by} (${at}) • Versi Config: v${aVer}/${dVer}`);
+        } else {
+          setRemoteDesiredVer(0);
+          setRemoteAppliedVer(0);
+          setRemoteReportedCfg(null);
+          setRemoteSyncBadge({ label: 'Belum Terhubung', tone: 'rose', detail: 'PC kasir belum mengirim profil awal' });
+          setRemoteUpdatedInfo('PC kasir belum mengirim profil pengaturan (akan tersinkron otomatis saat POS online).');
         }
-        if (data.diagnostics_json && typeof data.diagnostics_json === 'object') {
-          setRemoteDiag(data.diagnostics_json);
-        }
-        setRemoteForceSync(Boolean(data.force_full_sync));
-        const by = data.updated_by || '-';
-        const at = data.updated_at ? new Date(data.updated_at).toLocaleString('id-ID') : '-';
-        setRemoteUpdatedInfo(`Terakhir diubah oleh: ${by} (${at})`);
-      } else {
-        setRemoteUpdatedInfo('PC kasir belum mengirim profil pengaturan (akan tersinkron otomatis saat POS online).');
-      }
     } catch (err) {
       console.error(err);
       setRemoteUpdatedInfo('Gagal memuat telemetry pengaturan.');
@@ -168,13 +215,15 @@ export default function SuperadminPage() {
     if (!remoteStore) return;
     setRemoteSaving(true);
     try {
-      const nowIso = new Date().toISOString();
-      const { error } = await supabase
-        .from('cloud_store_settings')
-        .upsert(
-          {
-            store_id: remoteStore.id,
-            settings_json: remoteCfg,
+        const nowIso = new Date().toISOString();
+        const nextDesiredVer = Math.max(remoteDesiredVer, remoteAppliedVer) + 1;
+        const { error } = await supabase
+          .from('cloud_store_settings')
+          .upsert(
+            {
+              store_id: remoteStore.id,
+              settings_json: remoteCfg,
+              desired_version: nextDesiredVer,
             updated_by: 'superadmin',
             updated_at: nowIso
           },
@@ -969,13 +1018,41 @@ export default function SuperadminPage() {
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-3xl w-full p-6 shadow-2xl my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-start mb-4 pb-3 border-b border-slate-800">
-              <div>
-                <h3 className="font-extrabold text-base text-white flex items-center gap-2">
-                  <Sliders className="w-5 h-5 text-emerald-400" />
-                  Kontrol POS Remote & Diagnostik — {remoteStore.store_name}
-                </h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">{remoteUpdatedInfo}</p>
-              </div>
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-extrabold text-base text-white flex items-center gap-2">
+                      <Sliders className="w-5 h-5 text-emerald-400" />
+                      Kontrol POS Remote & Diagnostik — {remoteStore.store_name}
+                    </h3>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                        remoteSyncBadge.tone === 'emerald'
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                          : remoteSyncBadge.tone === 'amber'
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                          : remoteSyncBadge.tone === 'orange'
+                          ? 'bg-orange-500/20 text-orange-300 border-orange-500/40'
+                          : remoteSyncBadge.tone === 'slate'
+                          ? 'bg-slate-800 text-slate-300 border-slate-700'
+                          : 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                      }`}
+                    >
+                      {remoteSyncBadge.label}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    {remoteSyncBadge.detail} • {remoteUpdatedInfo}
+                  </p>
+                  {remoteReportedCfg && Object.keys(remoteReportedCfg).length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setRemoteCfg((prev) => ({ ...prev, ...remoteReportedCfg }))}
+                      className="text-[11px] font-bold text-cyan-400 hover:text-cyan-300 underline"
+                    >
+                      Muat Ulang Pengaturan Aktual dari PC Kasir
+                    </button>
+                  )}
+                </div>
               <button onClick={() => setRemoteStore(null)} className="text-slate-400 hover:text-white p-1 rounded-lg">
                 <X className="w-5 h-5" />
               </button>
